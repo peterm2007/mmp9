@@ -61,7 +61,7 @@ class LMMAnalyzer:
         non_zero = values[values > 0]
         if non_zero.empty:
             raise ValueError(f"Feature '{col}' contains non-positive values only.")
-        shift = non_zero.min() / 2.0
+        shift = non_zero.min() / 1.4142
         target_col = f"log_{col}"
         self.df[target_col] = np.log(self.df[col] + shift)
         return target_col, shift
