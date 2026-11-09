@@ -146,8 +146,9 @@ class LMMAnalyzer:
 
     def plot_spaghetti(self, metabolite_col):
         """
-        Renders a single spaghetti plot in the log-transformed scale
+        Renders a single publication-grade spaghetti plot in the log-transformed scale
         showing individual patient trajectories and population-averaged LMM group trends.
+        Title and legend elements are omitted for seamless multi-panel compilation.
         """
         if metabolite_col not in self.results:
             print(f"[Warning] No fitted model found for '{metabolite_col}'.")
@@ -163,8 +164,8 @@ class LMMAnalyzer:
 
         palette = {0: '#e74c3c', 1: '#2ecc71'}
         trend_palette = {0: '#c0392b', 1: '#27ae60'}
-        group_labels = {0: 'Group 0 (Non-modulation)', 1: 'Group 1 (MMP Modulation)'}
 
+        # 1. Plot individual patient trajectories
         for pid, p_data in data.groupby(self.patient_id_col):
             group = int(p_data[self.group_col].iloc[0])
             color = palette[group]
@@ -181,10 +182,11 @@ class LMMAnalyzer:
                 linestyle='-'
             )
 
+        # 2. Extract and plot LMM predicted trends and 95% Confidence Intervals
         time_grid = np.linspace(data[self.time_col].min(), data[self.time_col].max(), 100)
         mean_confounders = {conf: data[conf].mean() for conf in self.confounders if conf in data.columns}
 
-        for group in [0,1]:
+        for group in:
             pred_data = pd.DataFrame({self.time_col: time_grid})
             pred_data[self.group_col] = pd.Categorical([group] * len(time_grid), categories=[0, 1])
             for conf, val in mean_confounders.items():
@@ -203,33 +205,26 @@ class LMMAnalyzer:
             log_ci_lower = log_pred - 1.96 * log_se
             log_ci_upper = log_pred + 1.96 * log_se
 
+            # Render 95% CI bands
             ax.fill_between(
                 time_grid, 
                 log_ci_lower, 
                 log_ci_upper,
                 color=trend_palette[group], 
-                alpha=0.15,
-                label=f"95% CI: {group_labels[group]}"
+                alpha=0.15
             )
+            
+            # Render population fixed-effects trend line
             ax.plot(
                 time_grid, 
                 log_pred, 
                 color=trend_palette[group],
-                linewidth=3.5, 
-                label=f"Trend: {group_labels[group]}"
+                linewidth=3.5
             )
 
-        ax.set_title(
-            f"Longitudinal Dynamics of {metabolite_col} (Log Scale)\n"
-            f"Formula: ln({metabolite_col} + shift)", 
-            fontsize=13, 
-            weight='bold', 
-            pad=12
-        )
+        # Axis typography and grid styling (Title and Legend are deleted)
         ax.set_xlabel(f"Time ({self.time_col}, days)", fontsize=11, weight='semibold')
-        ax.set_ylabel(f"Log-Transformed ({target_log_col})", fontsize=11, weight='semibold')
-        
-        ax.legend(loc='upper right', frameon=True, facecolor='white', edgecolor='none', fontsize=9.5)
+        ax.set_ylabel(f"Log-Transformed Concentration ({target_log_col})", fontsize=11, weight='semibold')
         ax.grid(True, linestyle=':', alpha=0.6)
 
         plt.tight_layout()
