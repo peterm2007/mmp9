@@ -186,7 +186,7 @@ class LMMAnalyzer:
         time_grid = np.linspace(data[self.time_col].min(), data[self.time_col].max(), 100)
         mean_confounders = {conf: data[conf].mean() for conf in self.confounders if conf in data.columns}
 
-        for group in:
+        for group in [0,1]:
             pred_data = pd.DataFrame({self.time_col: time_grid})
             pred_data[self.group_col] = pd.Categorical([group] * len(time_grid), categories=[0, 1])
             for conf, val in mean_confounders.items():
