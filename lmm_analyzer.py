@@ -67,11 +67,12 @@ class LMMAnalyzer:
         self.df[target_col] = np.log(self.df[col] + shift)
         return target_col, shift
 
-    def fit_model(self, feature_col, apply_log=True, single_group=False):
+    def fit_model(self, feature_col, apply_log=True, single_group=False, target_group=1):
         """
         Unified LMM Fitting Engine.
         Supports binary log-transformation switch and dynamic structural toggling 
         between single-cohort models and two-group interaction specifications.
+        When single_group=True, strictly filters data for target_group (default: 1, Modulation).
         """
         # 1. Handle dynamic variable scaling and shift factor registration
         if apply_log:
@@ -84,15 +85,19 @@ class LMMAnalyzer:
             target_y = feature_col
             shift = 0.0
 
-        # 2. Compile and clean specific analytical columns needed for matrix execution
+        # 2. Compile analytical columns needed
         cols_needed = [target_y, self.time_col, self.patient_id_col]
         if not single_group:
             cols_needed.append(self.group_col)
         cols_needed += [c for c in self.confounders if c in self.df.columns]
         
-        model_data = self.df.dropna(subset=cols_needed).copy()
+        # 3. Фильтрация данных: при single_group=True оставляем ТОЛЬКО целевую группу
+        if single_group:
+            model_data = self.df[self.df[self.group_col] == target_group].dropna(subset=cols_needed).copy()
+        else:
+            model_data = self.df.dropna(subset=cols_needed).copy()
 
-        # 3. Dynamic syntax formula composition with safe Patsy parsing
+        # 4. Dynamic syntax formula composition with safe Patsy parsing
         y_term = _safe_var(target_y)
         time_term = _safe_var(self.time_col)
         conf_terms = [_safe_var(c) for c in self.confounders if c in model_data.columns]
@@ -106,7 +111,7 @@ class LMMAnalyzer:
             group_term = _safe_var(self.group_col)
             formula = f"{y_term} ~ {time_term} * C({group_term}){conf_formula}"
 
-        # 4. Maximum-Likelihood estimation via statsmodels structural engine
+        # 5. Maximum-Likelihood estimation via statsmodels structural engine
         try:
             model = smf.mixedlm(formula, data=model_data, groups=model_data[self.patient_id_col])
             fitted = model.fit()
@@ -116,13 +121,15 @@ class LMMAnalyzer:
                 'data': model_data,
                 'shift': shift,
                 'is_log': apply_log,
-                'is_single_group': single_group
+                'is_single_group': single_group,
+                'target_group': target_group if single_group else None
             }
             log_status = f"ln({feature_col} + {shift:.3f})" if apply_log else "raw"
-            type_status = "Single-Group" if single_group else "Two-Group Interaction"
+            type_status = f"Single-Group (Group {target_group})" if single_group else "Two-Group Interaction"
             print(f"[Success] LMM fitted for '{feature_col}' ({type_status}, scale: {log_status}, N = {len(model_data)}).")
         except Exception as e:
             print(f"[Error] LMM execution for '{feature_col}' failed: {e}")
+
 
     def display_summary_table(self, col):
         """
@@ -155,9 +162,9 @@ class LMMAnalyzer:
 
     def plot_spaghetti(self, metabolite_col):
         """
-        Renders a single publication-grade spaghetti plot in the log-transformed scale
-        showing individual patient trajectories and population-averaged LMM group trends.
-        Title and legend elements are omitted for seamless multi-panel compilation.
+        Unified publication-grade single-panel spaghetti plot engine.
+        Automatically adapts to log/raw scales and single/two-group model structures.
+        When single_group=True, strictly visualizes ONLY patients from the target group in green.
         """
         if metabolite_col not in self.results:
             print(f"[Warning] No fitted model found for '{metabolite_col}'.")
@@ -166,38 +173,52 @@ class LMMAnalyzer:
         res_dict = self.results[metabolite_col]
         data = res_dict['data']
         fitted_model = res_dict['fitted']
-        shift = res_dict['shift']
-        target_log_col = res_dict['target_col']
+        target_col = res_dict['target_col']
+        is_log = res_dict.get('is_log', True)
+        is_single_group = res_dict.get('is_single_group', False)
 
         fig, ax = plt.subplots(figsize=(9, 6))
 
-        palette = {0: '#e74c3c', 1: '#2ecc71'}
-        trend_palette = {0: '#c0392b', 1: '#27ae60'}
+        # Палитры и список отображаемых групп
+        if is_single_group:
+            palette = {0: '#2ecc71', 1: '#2ecc71'}       # Исключительно зелёный цвет
+            trend_palette = {0: '#1e8449', 1: '#1e8449'} # Тёмно-зелёный тренд
+            group_list = [res_dict.get('target_group', 1)]
+        else:
+            palette = {0: '#e74c3c', 1: '#2ecc71'}       # 0: Контроль (красный), 1: Модуляция (зелёный)
+            trend_palette = {0: '#c0392b', 1: '#27ae60'}
+            group_list = [0, 1]
 
-        # 1. Plot individual patient trajectories
+        # 1. Отрисовка индивидуальных линий пациентов
         for pid, p_data in data.groupby(self.patient_id_col):
-            group = int(p_data[self.group_col].iloc[0])
-            color = palette[group]
+            if is_single_group:
+                group = res_dict.get('target_group', 1)
+            else:
+                group = int(p_data[self.group_col].iloc[0])
+                
+            color = palette.get(group, '#2ecc71')
             p_data = p_data.sort_values(by=self.time_col)
             
             ax.plot(
                 p_data[self.time_col], 
-                p_data[target_log_col],
+                p_data[target_col],
                 marker='o', 
                 markersize=4.0, 
                 color=color, 
-                alpha=0.5,
+                alpha=0.45,
                 linewidth=0.8, 
                 linestyle='-'
             )
 
-        # 2. Extract and plot LMM predicted trends and 95% Confidence Intervals
+        # 2. Расчет и нанесение фиксированных трендов LMM с 95% ДИ
         time_grid = np.linspace(data[self.time_col].min(), data[self.time_col].max(), 100)
         mean_confounders = {conf: data[conf].mean() for conf in self.confounders if conf in data.columns}
 
-        for group in [0,1]:
+        for group in group_list:
             pred_data = pd.DataFrame({self.time_col: time_grid})
-            pred_data[self.group_col] = pd.Categorical([group] * len(time_grid), categories=[0, 1])
+            if not is_single_group:
+                pred_data[self.group_col] = pd.Categorical([group] * len(time_grid), categories=[0, 1])
+                
             for conf, val in mean_confounders.items():
                 pred_data[conf] = val
 
@@ -208,36 +229,38 @@ class LMMAnalyzer:
             fe_params = fitted_model.fe_params
             cov_params = fitted_model.cov_params().loc[fe_params.index, fe_params.index]
 
-            log_pred = np.dot(X_pred, fe_params)
-            log_se = np.sqrt(np.diag(np.dot(np.dot(X_pred, cov_params), X_pred.T)))
+            pred_link = np.dot(X_pred, fe_params)
+            pred_se = np.sqrt(np.diag(np.dot(np.dot(X_pred, cov_params), X_pred.T)))
 
-            log_ci_lower = log_pred - 1.96 * log_se
-            log_ci_upper = log_pred + 1.96 * log_se
+            ci_lower_link = pred_link - 1.96 * pred_se
+            ci_upper_link = pred_link + 1.96 * pred_se
 
-            # Render 95% CI bands
+            # Доверительный интервал 95%
             ax.fill_between(
                 time_grid, 
-                log_ci_lower, 
-                log_ci_upper,
-                color=trend_palette[group], 
-                alpha=0.15
+                ci_lower_link, 
+                ci_upper_link,
+                color=trend_palette.get(group, '#27ae60'), 
+                alpha=0.14
             )
             
-            # Render population fixed-effects trend line
+            # Линия фиксированного тренда
             ax.plot(
                 time_grid, 
-                log_pred, 
-                color=trend_palette[group],
+                pred_link, 
+                color=trend_palette.get(group, '#27ae60'),
                 linewidth=3.5
             )
 
-        # Axis typography and grid styling (Title and Legend are deleted)
+        # 3. Оформление осей без заголовка и легенды
+        scale_label = f"Log-Transformed ({target_col})" if is_log else f"Raw Level ({target_col})"
         ax.set_xlabel(f"Time ({self.time_col}, days)", fontsize=11, weight='semibold')
-        ax.set_ylabel(f"Log-Transformed Concentration ({target_log_col})", fontsize=11, weight='semibold')
+        ax.set_ylabel(scale_label, fontsize=11, weight='semibold')
         ax.grid(True, linestyle=':', alpha=0.6)
 
         plt.tight_layout()
         plt.show()
+
 
 
     def check_assumptions(self, metabolites_list=None, display_table=True):
