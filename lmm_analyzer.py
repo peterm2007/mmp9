@@ -531,7 +531,8 @@ class LMMAnalyzer:
     def plot_coefficients_heatmap(self, metabolites_list=None, figsize=None, cmap="coolwarm", annot_fontsize=11):
         """
         Dual-mode reporting engine:
-        1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper).
+        1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper)
+           along with Log-Likelihood and model Convergence status.
         2. Renders a publication-grade heatmap showing daily dynamics for both cohorts alongside the relative
            effect of renal clearance per +10 µmol/L increment in serum creatinine:
            - Daily Change (Control)
@@ -566,7 +567,7 @@ class LMMAnalyzer:
         }
 
         # -------------------------------------------------------------
-        # 1. Сборка таблицы с исходными столбцами (как в первой heatmap)
+        # 1. Сборка таблицы с сырыми коэффициентами, Log-Lik и Convergence
         # -------------------------------------------------------------
         table_records = []
         for m in valid_metabolites:
@@ -574,6 +575,7 @@ class LMMAnalyzer:
             fitted = res['fitted']
             row_dict = {}
 
+            # Фиксированные эффекты модели
             for param in fitted.fe_params.index:
                 col_name = name_mapping.get(param, param)
                 val = fitted.fe_params[param]
@@ -582,6 +584,10 @@ class LMMAnalyzer:
                 ci_up = fitted.conf_int().loc[param, 1]
                 stars = get_stars(p_val)
                 row_dict[col_name] = f"{val:.2f} ({ci_low:.2f} - {ci_up:.2f}){stars}"
+
+            # Служебные данные: Log-Likelihood и сходимость
+            row_dict["Log-Likelihood"] = f"{fitted.llf:.2f}"
+            row_dict["Convergence"] = "True" if getattr(fitted, 'converged', True) else "False"
 
             table_records.append(pd.Series(row_dict, name=m))
 
@@ -710,6 +716,7 @@ class LMMAnalyzer:
         plt.show()
 
         return raw_summary_table
+
 
 
 
