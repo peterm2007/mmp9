@@ -528,30 +528,29 @@ class LMMAnalyzer:
         plt.tight_layout()
         plt.show()
 
-    def plot_coefficients_heatmap(self, metabolites_list=None, figsize=None, cmap="coolwarm", annot_fontsize=12):
+    def plot_coefficients_heatmap(self, metabolites_list=None, figsize=None, cmap="coolwarm", annot_fontsize=11):
         """
-        Dual-mode summary engine:
-        1. Compiles and returns a DataFrame with raw unscaled LMM regression parameters and 95% CIs.
-        2. Renders a publication-grade heatmap using percentage daily changes (for log models) 
-           or raw steps (for linear models), mapped linearly from max to min (Red = increase, Blue = decrease).
+        Dual-mode reporting engine:
+        1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper).
+        2. Renders a publication-grade heatmap showing daily dynamics for both groups, where the Modulation cell
+           presents the net group rate alongside the interaction term in parentheses: Rate (Interaction).
         """
         if metabolites_list is None:
             metabolites_list = list(self.results.keys())
 
         valid_metabolites = [m for m in metabolites_list if m in self.results]
         if not valid_metabolites:
-            print("[Warning] No fitted models available for summary generation.")
+            print("[Warning] No fitted models available for heatmap/table generation.")
             return pd.DataFrame()
 
         def get_stars(p):
-            if pd.isna(p): return ""
-            if p < 0.01: return " **"
-            if p < 0.05: return " *"
+            if pd.isna(p):
+                return ""
+            if p < 0.01:
+                return " **"
+            if p < 0.05:
+                return " *"
             return ""
-
-        records = []
-        heatmap_coef_rows = []
-        heatmap_annot_rows = []
 
         name_mapping = {
             "Intercept": "Intercept",
@@ -560,122 +559,135 @@ class LMMAnalyzer:
             self.time_col: "Time (days)" if self.time_col == "timepoint" else self.time_col,
             f"{self.time_col}:C({self.group_col})[T.1]": "Time * MMP Modulation",
             f"C({self.group_col})[T.1]:{self.time_col}": "Time * MMP Modulation",
+            "Creatinine": "Creatinine",
         }
+
+        # -------------------------------------------------------------
+        # 1. Сборка таблицы с исходными столбцами (как в первой heatmap)
+        # -------------------------------------------------------------
+        table_records = []
+        for m in valid_metabolites:
+            res = self.results[m]
+            fitted = res['fitted']
+            row_dict = {}
+
+            for param in fitted.fe_params.index:
+                col_name = name_mapping.get(param, param)
+                val = fitted.fe_params[param]
+                p_val = fitted.pvalues[param]
+                ci_low = fitted.conf_int().loc[param, 0]
+                ci_up = fitted.conf_int().loc[param, 1]
+                stars = get_stars(p_val)
+                row_dict[col_name] = f"{val:.2f} ({ci_low:.2f} - {ci_up:.2f}){stars}"
+
+            table_records.append(pd.Series(row_dict, name=m))
+
+        raw_summary_table = pd.DataFrame(table_records).fillna("N/A")
+
+        # -------------------------------------------------------------
+        # 2. Построение тепловой карты динамики обеих групп
+        # -------------------------------------------------------------
+        hm_matrix = []
+        hm_annotations = []
 
         for m in valid_metabolites:
             res = self.results[m]
             fitted = res['fitted']
-            is_log = res['is_log']
-            is_single_group = res['is_single_group']
-
-            # --- MODE 1: Extract Raw Parameters for DataFrame Output ---
-            beta_0 = fitted.fe_params.get('Intercept', 0.0)
-            p_0 = fitted.pvalues.get('Intercept', np.nan)
-            ci_0 = fitted.conf_int().loc['Intercept']
-            intercept_str = f"{beta_0:.3f} ({ci_0.iloc[0]:.3f} to {ci_0.iloc[1]:.3f}){get_stars(p_0)}"
+            is_log = res.get('is_log', True)
+            is_single = res.get('is_single_group', False)
 
             beta_time = fitted.fe_params.get(self.time_col, 0.0)
             p_time = fitted.pvalues.get(self.time_col, np.nan)
-            ci_time = fitted.conf_int().loc[self.time_col]
-            time_g0_str = f"{beta_time:.3f} ({ci_time.iloc[0]:.3f} to {ci_time.iloc[1]:.3f}){get_stars(p_time)}"
-            
-            group_term = f"C({self.group_col})[T.1]"
-            if group_term in fitted.fe_params and not is_single_group:
-                beta_g = fitted.fe_params[group_term]
-                p_g = fitted.pvalues[group_term]
-                ci_g = fitted.conf_int().loc[group_term]
-                group_baseline_str = f"{beta_g:.3f} ({ci_g.iloc[0]:.3f} to {ci_g.iloc[1]:.3f}){get_stars(p_g)}"
-            else:
-                group_baseline_str = "N/A"
 
-            int_term_list = [k for k in fitted.fe_params.index if f"{self.time_col}:" in k or f":{self.time_col}" in k]
-            
-            if int_term_list and not is_single_group:
-                int_term = int_term_list[0]
-                beta_int = fitted.fe_params[int_term]
-                p_int = fitted.pvalues[int_term]
-                ci_int = fitted.conf_int().loc[int_term]
-                interaction_str = f"{beta_int:.3f} ({ci_int.iloc[0]:.3f} to {ci_int.iloc[1]:.3f}){get_stars(p_int)}"
-                
-                beta_g1 = beta_time + beta_int
+            int_terms = [k for k in fitted.fe_params.index if f"{self.time_col}:" in k or f":{self.time_col}" in k]
+            if int_terms and not is_single:
+                int_token = int_terms[0]
+                beta_int = fitted.fe_params[int_token]
+                p_int = fitted.pvalues[int_token]
+                beta_mod = beta_time + beta_int
+
                 try:
-                    hypothesis = f"{self.time_col} + {int_term} = 0"
-                    wald_res = fitted.wald_test(hypothesis)
-                    p_g1 = float(np.squeeze(wald_res.pvalue))
-                    cov_matrix = fitted.cov_params()
-                    se_g1 = np.sqrt(cov_matrix.loc[self.time_col, self.time_col] + 
-                                    cov_matrix.loc[int_term, int_term] + 
-                                    2 * cov_matrix.loc[self.time_col, int_term])
-                    time_g1_str = f"{beta_g1:.3f} ({beta_g1 - 1.96 * se_g1:.3f} to {beta_g1 + 1.96 * se_g1:.3f}){get_stars(p_g1)}"
+                    wald_res = fitted.wald_test(f"{self.time_col} + {int_token} = 0")
+                    p_mod = float(np.squeeze(wald_res.pvalue))
                 except Exception:
-                    time_g1_str = f"{beta_g1:.3f} (N/A)"
+                    p_mod = np.nan
             else:
-                interaction_str = "N/A"
-                time_g1_str = time_g0_str if is_single_group else "N/A"
+                beta_int = 0.0
+                p_int = np.nan
+                beta_mod = beta_time
+                p_mod = p_time
 
-            records.append({
-                'Biomarker / Index': m,
-                'Scale / Design': f"{'Log' if is_log else 'Raw'} ({'Single' if is_single_group else 'Two'}-Group)",
-                'Baseline Intercept (Beta 0)': intercept_str,
-                'Group Baseline Diff (Beta 2)': group_baseline_str,
-                'Daily Slope, Control (Beta 1)': "N/A" if is_single_group else time_g0_str,
-                'Daily Slope, Modulation (Beta 1 + Beta 3)': time_g1_str,
-                'Interaction Effect (Beta 3)': interaction_str
-            })
+            stars_ctrl = get_stars(p_time)
+            stars_mod = get_stars(p_mod)
+            stars_int = get_stars(p_int)
 
-            # --- MODE 2: Exponentiation and Formatting for Heatmap Matrix ---
-            hm_coef_dict = {}
-            hm_annot_dict = {}
-            
-            for param in fitted.fe_params.index:
-                col_title = name_mapping.get(param, param)
-                val = fitted.fe_params[param]
-                p_val = fitted.pvalues[param]
-                stars = get_stars(p_val)
-                
-                # Apply anti-log transformation ONLY where log scale was utilized
-                if is_log:
-                    scaled_val = (np.exp(val) - 1) * 100
-                    cell_text = f"{scaled_val:+.1f}%{stars}"
-                else:
-                    scaled_val = val
-                    cell_text = f"{scaled_val:+.2f}{stars}"
-                    
-                hm_coef_dict[col_title] = scaled_val
-                hm_annot_dict[col_title] = cell_text
-                
-            heatmap_coef_rows.append(pd.Series(hm_coef_dict, name=m))
-            heatmap_annot_rows.append(pd.Series(hm_annot_dict, name=m))
+            if is_log:
+                delta_ctrl = (np.exp(beta_time) - 1) * 100
+                delta_mod = (np.exp(beta_mod) - 1) * 100
+                delta_int = (np.exp(beta_int) - 1) * 100
 
-        # --- GENERATE AND RENDER HEATMAP ---
-        df_coef_hm = pd.DataFrame(heatmap_coef_rows).fillna(0.0)
-        df_annot_hm = pd.DataFrame(heatmap_annot_rows).fillna("")
+                text_ctrl = f"{delta_ctrl:+.1f}%{stars_ctrl}" if not is_single else "N/A"
+                text_mod = f"{delta_mod:+.1f}%{stars_mod} ({delta_int:+.1f}%{stars_int})" if not is_single else f"{delta_mod:+.1f}%{stars_mod}"
+                val_ctrl = delta_ctrl if not is_single else np.nan
+                val_mod = delta_mod
+            else:
+                text_ctrl = f"{beta_time:+.2f}{stars_ctrl}" if not is_single else "N/A"
+                text_mod = f"{beta_mod:+.2f}{stars_mod} ({beta_int:+.2f}{stars_int})" if not is_single else f"{beta_mod:+.2f}{stars_mod}"
+                val_ctrl = beta_time if not is_single else np.nan
+                val_mod = beta_mod
+
+            hm_matrix.append(pd.Series({
+                "Daily Change (Control)": val_ctrl,
+                "Daily Change (Modulation)": val_mod
+            }, name=m))
+
+            hm_annotations.append(pd.Series({
+                "Daily Change (Control)": text_ctrl,
+                "Daily Change (Modulation)": text_mod
+            }, name=m))
+
+        df_hm_values = pd.DataFrame(hm_matrix)
+        df_hm_annot = pd.DataFrame(hm_annotations)
+
+        # Симметричная нормализация шкалы (красный = увеличение, синий = снижение)
+        num_vals = df_hm_values.dropna().values
+        max_abs = max(abs(np.nanmin(num_vals)), abs(np.nanmax(num_vals))) if len(num_vals) > 0 else 1.0
+        if max_abs == 0:
+            max_abs = 1.0
+        norm = TwoSlopeNorm(vcenter=0.0, vmin=-max_abs, vmax=max_abs)
 
         if figsize is None:
-            figsize = (max(14, df_coef_hm.shape[1] * 3.5), max(7, len(valid_metabolites) * 1.2 + 2))
+            figsize = (10, max(5, len(valid_metabolites) * 0.9 + 1.5))
 
         fig, ax = plt.subplots(figsize=figsize)
-        
-        # Continuous linear scale normalized using symmetric bounds anchored at exactly zero
-        max_abs_val = max(abs(df_coef_hm.values.min()), abs(df_coef_hm.values.max()))
-        norm = TwoSlopeNorm(vcenter=0.0, vmin=-max_abs_val, vmax=max_abs_val)
-
         sns.heatmap(
-            df_coef_hm, annot=df_annot_hm, fmt="", cmap=cmap, norm=norm,
-            cbar_kws={"label": "Daily Relative Change (%) / Absolute Step", "shrink": 0.85},
-            linewidths=0.8, linecolor="grey",
-            annot_kws={"fontsize": annot_fontsize, "weight": "semibold"}, ax=ax
+            df_hm_values,
+            annot=df_hm_annot,
+            fmt="",
+            cmap=cmap,
+            norm=norm,
+            cbar_kws={"label": "Rate of Change (% / raw units)", "shrink": 0.8},
+            linewidths=0.8,
+            linecolor="lightgrey",
+            annot_kws={"fontsize": annot_fontsize, "weight": "semibold"},
+            ax=ax
         )
 
-        ax.set_title("LMM Fixed Effects Summary Atlas", fontsize=15, pad=18, weight="bold")
-        plt.xticks(rotation=25, ha="right", fontsize=11, weight="semibold")
+        ax.set_title("Longitudinal Dynamics by Treatment Group", fontsize=14, weight="bold", pad=15)
+        ax.set_ylabel("Biomarkers & Indices", fontsize=12, weight="bold")
+        plt.xticks(rotation=0, fontsize=11, weight="semibold")
         plt.yticks(rotation=0, fontsize=11, weight="semibold")
+
+        plt.figtext(
+            0.5, -0.05,
+            "* p < 0.05, ** p < 0.01. Annotation: Group Rate (Interaction Added Rate)",
+            ha="center", fontsize=10, style="italic"
+        )
         plt.tight_layout()
         plt.show()
 
-        # Return the unscaled raw database tracking DataFrame
-        summary_df = pd.DataFrame(records).set_index('Biomarker / Index')
-        return summary_df
+        return raw_summary_table
+
 
 
 
