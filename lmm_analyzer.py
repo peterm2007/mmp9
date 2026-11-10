@@ -532,8 +532,11 @@ class LMMAnalyzer:
         """
         Dual-mode reporting engine:
         1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper).
-        2. Renders a publication-grade heatmap showing daily dynamics for both groups, where the Modulation cell
-           presents the net group rate alongside the interaction term in parentheses: Rate (Interaction).
+        2. Renders a publication-grade heatmap showing daily dynamics for both cohorts alongside the relative
+           effect of renal clearance per +10 µmol/L increment in serum creatinine:
+           - Daily Change (Control)
+           - Daily Change (Modulation): Net Rate (Interaction Added Rate)
+           - Creatinine (+10 µmol/L): % shift per 10 µmol/L increase in creatinine
         """
         if metabolites_list is None:
             metabolites_list = list(self.results.keys())
@@ -585,7 +588,7 @@ class LMMAnalyzer:
         raw_summary_table = pd.DataFrame(table_records).fillna("N/A")
 
         # -------------------------------------------------------------
-        # 2. Построение тепловой карты динамики обеих групп
+        # 2. Построение тепловой карты: Группы + Креатинин (+10 мкмоль/л)
         # -------------------------------------------------------------
         hm_matrix = []
         hm_annotations = []
@@ -596,6 +599,7 @@ class LMMAnalyzer:
             is_log = res.get('is_log', True)
             is_single = res.get('is_single_group', False)
 
+            # Эффекты времени и взаимодействия
             beta_time = fitted.fe_params.get(self.time_col, 0.0)
             p_time = fitted.pvalues.get(self.time_col, np.nan)
 
@@ -617,39 +621,58 @@ class LMMAnalyzer:
                 beta_mod = beta_time
                 p_mod = p_time
 
+            # Эффект креатинина
+            has_creat = "Creatinine" in fitted.fe_params.index
+            beta_creat = fitted.fe_params.get("Creatinine", 0.0) if has_creat else 0.0
+            p_creat = fitted.pvalues.get("Creatinine", np.nan) if has_creat else np.nan
+
             stars_ctrl = get_stars(p_time)
             stars_mod = get_stars(p_mod)
             stars_int = get_stars(p_int)
+            stars_creat = get_stars(p_creat)
 
             if is_log:
                 delta_ctrl = (np.exp(beta_time) - 1) * 100
                 delta_mod = (np.exp(beta_mod) - 1) * 100
                 delta_int = (np.exp(beta_int) - 1) * 100
+                delta_creat = (np.exp(beta_creat * 10.0) - 1) * 100 if has_creat else np.nan
 
                 text_ctrl = f"{delta_ctrl:+.1f}%{stars_ctrl}" if not is_single else "N/A"
                 text_mod = f"{delta_mod:+.1f}%{stars_mod} ({delta_int:+.1f}%{stars_int})" if not is_single else f"{delta_mod:+.1f}%{stars_mod}"
+                text_creat = f"{delta_creat:+.1f}%{stars_creat}" if has_creat else "N/A"
+
                 val_ctrl = delta_ctrl if not is_single else np.nan
                 val_mod = delta_mod
+                val_creat = delta_creat
             else:
+                delta_creat = beta_creat * 10.0 if has_creat else np.nan
+
                 text_ctrl = f"{beta_time:+.2f}{stars_ctrl}" if not is_single else "N/A"
                 text_mod = f"{beta_mod:+.2f}{stars_mod} ({beta_int:+.2f}{stars_int})" if not is_single else f"{beta_mod:+.2f}{stars_mod}"
+                text_creat = f"{delta_creat:+.2f}{stars_creat}" if has_creat else "N/A"
+
                 val_ctrl = beta_time if not is_single else np.nan
                 val_mod = beta_mod
+                val_creat = delta_creat
 
-            hm_matrix.append(pd.Series({
+            row_vals = {
                 "Daily Change (Control)": val_ctrl,
-                "Daily Change (Modulation)": val_mod
-            }, name=m))
-
-            hm_annotations.append(pd.Series({
+                "Daily Change (Modulation)": val_mod,
+                "Creatinine (+10 µmol/L)": val_creat
+            }
+            row_texts = {
                 "Daily Change (Control)": text_ctrl,
-                "Daily Change (Modulation)": text_mod
-            }, name=m))
+                "Daily Change (Modulation)": text_mod,
+                "Creatinine (+10 µmol/L)": text_creat
+            }
+
+            hm_matrix.append(pd.Series(row_vals, name=m))
+            hm_annotations.append(pd.Series(row_texts, name=m))
 
         df_hm_values = pd.DataFrame(hm_matrix)
         df_hm_annot = pd.DataFrame(hm_annotations)
 
-        # Симметричная нормализация шкалы (красный = увеличение, синий = снижение)
+        # Симметричная линейная шкала (0 в центре)
         num_vals = df_hm_values.dropna().values
         max_abs = max(abs(np.nanmin(num_vals)), abs(np.nanmax(num_vals))) if len(num_vals) > 0 else 1.0
         if max_abs == 0:
@@ -657,7 +680,7 @@ class LMMAnalyzer:
         norm = TwoSlopeNorm(vcenter=0.0, vmin=-max_abs, vmax=max_abs)
 
         if figsize is None:
-            figsize = (10, max(5, len(valid_metabolites) * 0.9 + 1.5))
+            figsize = (12, max(5, len(valid_metabolites) * 0.9 + 1.5))
 
         fig, ax = plt.subplots(figsize=figsize)
         sns.heatmap(
@@ -666,27 +689,28 @@ class LMMAnalyzer:
             fmt="",
             cmap=cmap,
             norm=norm,
-            cbar_kws={"label": "Rate of Change (% / raw units)", "shrink": 0.8},
+            cbar_kws={"label": "Rate of Change (%) / Absolute Step", "shrink": 0.8},
             linewidths=0.8,
             linecolor="lightgrey",
             annot_kws={"fontsize": annot_fontsize, "weight": "semibold"},
             ax=ax
         )
 
-        ax.set_title("Longitudinal Dynamics by Treatment Group", fontsize=14, weight="bold", pad=15)
+        ax.set_title("Longitudinal Dynamics by Treatment Cohort and Renal Clearance Impact", fontsize=14, weight="bold", pad=15)
         ax.set_ylabel("Biomarkers & Indices", fontsize=12, weight="bold")
         plt.xticks(rotation=0, fontsize=11, weight="semibold")
         plt.yticks(rotation=0, fontsize=11, weight="semibold")
 
         plt.figtext(
             0.5, -0.05,
-            "* p < 0.05, ** p < 0.01. Annotation: Group Rate (Interaction Added Rate)",
+            "* p < 0.05, ** p < 0.01. Annotation: Group Rate (Interaction Added Rate) | Creatinine: shift per +10 µmol/L",
             ha="center", fontsize=10, style="italic"
         )
         plt.tight_layout()
         plt.show()
 
         return raw_summary_table
+
 
 
 
