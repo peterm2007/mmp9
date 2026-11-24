@@ -687,7 +687,7 @@ class LMMAnalyzer:
             row_texts = {
                 "Daily Change (Control)": text_ctrl,
                 "Daily Change (Modulation)": text_mod,
-                "Creatinine (+10 µmol/L)": text_texts = text_creat
+                "Creatinine (+10 µmol/L)": text_creat
             }
 
             hm_matrix.append(pd.Series(row_vals, name=m))
