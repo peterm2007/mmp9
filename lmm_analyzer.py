@@ -665,10 +665,11 @@ class LMMAnalyzer:
                 delta_mod = (np.exp(beta_mod) - 1) * 100
                 delta_int = (np.exp(beta_int) - 1) * 100
                 delta_creat = (np.exp(beta_creat * 10.0) - 1) * 100 if has_creat else np.nan
-
+            
                 text_ctrl = f"{delta_ctrl:+.1f}%{stars_ctrl}" if not is_single else "N/A"
                 text_mod = f"{delta_mod:+.1f}%{stars_mod} ({delta_int:+.1f}%{stars_int})" if not is_single else f"{delta_mod:+.1f}%{stars_mod}"
                 text_creat = f"{delta_creat:+.1f}%{stars_creat}" if has_creat else "N/A"
+
 
                 val_ctrl = delta_ctrl if not is_single else np.nan
                 val_mod = delta_mod
