@@ -554,8 +554,7 @@ class LMMAnalyzer:
     def plot_coefficients_heatmap(self, metabolites_list=None, figsize=None, cmap="coolwarm", annot_fontsize=11):
         """
         Dual-mode reporting engine:
-        1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper)
-           along with Log-Likelihood and model Convergence status.
+        1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper).
         2. Renders a publication-grade heatmap showing daily dynamics for both cohorts alongside the relative
            effect of renal clearance per +10 µmol/L increment in serum creatinine:
            - Daily Change (Control)
@@ -590,7 +589,7 @@ class LMMAnalyzer:
         }
 
         # -------------------------------------------------------------
-        # 1. Сборка таблицы с сырыми коэффициентами, Log-Lik и Convergence
+        # 1. Сборка таблицы с исходными столбцами (как в первой heatmap)
         # -------------------------------------------------------------
         table_records = []
         for m in valid_metabolites:
@@ -598,7 +597,6 @@ class LMMAnalyzer:
             fitted = res['fitted']
             row_dict = {}
 
-            # Фиксированные эффекты модели
             for param in fitted.fe_params.index:
                 col_name = name_mapping.get(param, param)
                 val = fitted.fe_params[param]
@@ -607,10 +605,6 @@ class LMMAnalyzer:
                 ci_up = fitted.conf_int().loc[param, 1]
                 stars = get_stars(p_val)
                 row_dict[col_name] = f"{val:.2f} ({ci_low:.2f} - {ci_up:.2f}){stars}"
-
-            # Служебные данные: Log-Likelihood и сходимость
-            row_dict["Log-Likelihood"] = f"{fitted.llf:.2f}"
-            row_dict["Convergence"] = "True" if getattr(fitted, 'converged', True) else "False"
 
             table_records.append(pd.Series(row_dict, name=m))
 
@@ -634,15 +628,16 @@ class LMMAnalyzer:
 
             int_terms = [k for k in fitted.fe_params.index if f"{self.time_col}:" in k or f":{self.time_col}" in k]
             if int_terms and not is_single:
-                int_token = int_terms[0]
+                int_token = int_terms[0] # Извлекаем строковое имя переменной из списка
                 beta_int = fitted.fe_params[int_token]
                 p_int = fitted.pvalues[int_token]
                 beta_mod = beta_time + beta_int
 
                 try:
+                    # Корректный динамический синтаксис формулы Wald-теста для statsmodels
                     wald_res = fitted.wald_test(f"{self.time_col} + {int_token} = 0")
                     p_mod = float(np.squeeze(wald_res.pvalue))
-                except Exception:
+                except Exception as e:
                     p_mod = np.nan
             else:
                 beta_int = 0.0
@@ -665,11 +660,10 @@ class LMMAnalyzer:
                 delta_mod = (np.exp(beta_mod) - 1) * 100
                 delta_int = (np.exp(beta_int) - 1) * 100
                 delta_creat = (np.exp(beta_creat * 10.0) - 1) * 100 if has_creat else np.nan
-            
+
                 text_ctrl = f"{delta_ctrl:+.1f}%{stars_ctrl}" if not is_single else "N/A"
                 text_mod = f"{delta_mod:+.1f}%{stars_mod} ({delta_int:+.1f}%{stars_int})" if not is_single else f"{delta_mod:+.1f}%{stars_mod}"
                 text_creat = f"{delta_creat:+.1f}%{stars_creat}" if has_creat else "N/A"
-
 
                 val_ctrl = delta_ctrl if not is_single else np.nan
                 val_mod = delta_mod
@@ -693,7 +687,7 @@ class LMMAnalyzer:
             row_texts = {
                 "Daily Change (Control)": text_ctrl,
                 "Daily Change (Modulation)": text_mod,
-                "Creatinine (+10 µmol/L)": text_creat
+                "Creatinine (+10 µmol/L)": text_texts = text_creat
             }
 
             hm_matrix.append(pd.Series(row_vals, name=m))
@@ -740,6 +734,7 @@ class LMMAnalyzer:
         plt.show()
 
         return raw_summary_table
+
 
 
 
