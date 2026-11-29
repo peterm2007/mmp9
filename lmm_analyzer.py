@@ -617,10 +617,10 @@ class LMMAnalyzer:
 
             rows.append(pd.Series({
                 "Intercept": ic_v, "Intercept p-value": ic_p,
-                "MMP Modulation": gr_v, "MMP Modulation p-value": gr_p,
+                "Modulation": gr_v, "Modulation p-value": gr_p,
                 time_lbl: tm_v, f"{time_lbl} p-value": tm_p,
-                "Time * MMP Modulation": in_v, "Time * MMP Modulation p-value": in_p,
-                "Modulation Net Slope": mod_v, "Modulation Net Slope p-value": fmt_p(d["p_mod"]),
+                "Time * Modulation": in_v, "Time * Modulation p-value": in_p,
+                "Modulation Slope": mod_v, "Modulation Slope p-value": fmt_p(d["p_mod"]),
                 "Creatinine": cr_v, "Creatinine p-value": cr_p,
                 "Log-Likelihood": f"{d['fitted'].llf:.2f}",
                 "Convergence": str(getattr(d["fitted"], "converged", True))
