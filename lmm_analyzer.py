@@ -551,189 +551,134 @@ class LMMAnalyzer:
         plt.tight_layout()
         plt.show()
 
-    def plot_coefficients_heatmap(self, metabolites_list=None, figsize=None, cmap="coolwarm", annot_fontsize=11):
-        """
-        Dual-mode reporting engine:
-        1. Compiles and displays a formatted DataFrame of raw model estimates with CIs formatted as (lower - upper).
-        2. Renders a publication-grade heatmap showing daily dynamics for both cohorts alongside the relative
-           effect of renal clearance per +10 µmol/L increment in serum creatinine:
-           - Daily Change (Control)
-           - Daily Change (Modulation): Net Rate (Interaction Added Rate)
-           - Creatinine (+10 µmol/L): % shift per 10 µmol/L increase in creatinine
-        """
-        if metabolites_list is None:
-            metabolites_list = list(self.results.keys())
+    def _extract_model_metrics(self, m):
+        """Internal helper: extracts parameters, covariance-adjusted net slope, and p-values."""
+        from scipy import stats
+        res = self.results[m]
+        fitted = res["fitted"]
+        is_single = res.get("is_single_group", False)
+        fe, pvals, conf, cov = fitted.fe_params, fitted.pvalues, fitted.conf_int(), fitted.cov_params()
 
-        valid_metabolites = [m for m in metabolites_list if m in self.results]
-        if not valid_metabolites:
-            print("[Warning] No fitted models available for heatmap/table generation.")
-            return pd.DataFrame()
+        beta_time = fe.get(self.time_col, 0.0)
+        p_time = pvals.get(self.time_col, np.nan)
 
-        def get_stars(p):
-            if pd.isna(p):
-                return ""
-            if p < 0.01:
-                return " **"
-            if p < 0.05:
-                return " *"
-            return ""
+        int_terms = [k for k in fe.index if f"{self.time_col}:" in k or f":{self.time_col}" in k]
+        if int_terms and not is_single:
+            int_key = int_terms[0]  # Strict string extraction (fixes previous list bug)
+            beta_int, p_int = fe[int_key], pvals[int_key]
+            beta_mod = beta_time + beta_int
+            var_sum = cov.loc[self.time_col, self.time_col] + cov.loc[int_key, int_key] + 2 * cov.loc[self.time_col, int_key]
+            se_mod = float(np.sqrt(max(var_sum, 0.0)))
+            p_mod = float(2 * (1 - stats.norm.cdf(abs(beta_mod / se_mod)))) if se_mod > 0 else np.nan
+            ci_mod = (beta_mod - 1.96 * se_mod, beta_mod + 1.96 * se_mod)
+        else:
+            int_key, beta_int, p_int = None, 0.0, np.nan
+            beta_mod, p_mod = beta_time, p_time
+            ci_mod = tuple(conf.loc[self.time_col]) if self.time_col in fe.index else (np.nan, np.nan)
 
-        name_mapping = {
-            "Intercept": "Intercept",
-            f"C({self.group_col})[T.1]": "MMP Modulation",
-            f"{self.group_col}": "MMP Modulation",
-            self.time_col: "Time (days)" if self.time_col == "timepoint" else self.time_col,
-            f"{self.time_col}:C({self.group_col})[T.1]": "Time * MMP Modulation",
-            f"C({self.group_col})[T.1]:{self.time_col}": "Time * MMP Modulation",
-            "Creatinine": "Creatinine",
+        has_creat = "Creatinine" in fe.index
+        return {
+            "fitted": fitted, "fe": fe, "pvals": pvals, "conf": conf,
+            "is_log": res.get("is_log", True), "is_single": is_single,
+            "beta_time": beta_time, "p_time": p_time,
+            "int_key": int_key, "beta_int": beta_int, "p_int": p_int,
+            "beta_mod": beta_mod, "p_mod": p_mod, "ci_mod": ci_mod,
+            "has_creat": has_creat,
+            "beta_creat": fe.get("Creatinine", 0.0),
+            "p_creat": pvals.get("Creatinine", np.nan)
         }
 
-        # -------------------------------------------------------------
-        # 1. Сборка таблицы с исходными столбцами (как в первой heatmap)
-        # -------------------------------------------------------------
-        table_records = []
-        for m in valid_metabolites:
-            res = self.results[m]
-            fitted = res['fitted']
-            row_dict = {}
+    def get_raw_summary_table(self, metabolites_list=None):
+        """1. Returns a clean DataFrame of unscaled coefficients paired with exact p-value columns."""
+        valid = [m for m in (metabolites_list or self.results.keys()) if m in self.results]
+        time_lbl = "Time (days)" if self.time_col == "timepoint" else self.time_col
+        fmt_p = lambda p: "N/A" if pd.isna(p) else ("<0.001" if p < 0.001 else f"{p:.3f}")
 
-            for param in fitted.fe_params.index:
-                col_name = name_mapping.get(param, param)
-                val = fitted.fe_params[param]
-                p_val = fitted.pvalues[param]
-                ci_low = fitted.conf_int().loc[param, 0]
-                ci_up = fitted.conf_int().loc[param, 1]
-                stars = get_stars(p_val)
-                row_dict[col_name] = f"{val:.2f} ({ci_low:.2f} - {ci_up:.2f}){stars}"
+        rows = []
+        for m in valid:
+            d = self._extract_model_metrics(m)
+            fe, pvals, conf = d["fe"], d["pvals"], d["conf"]
 
-            table_records.append(pd.Series(row_dict, name=m))
+            def fmt_term(key, dec=2):
+                if not key or key not in fe.index:
+                    return "N/A", "N/A"
+                lo, hi = conf.loc[key, 0], conf.loc[key, 1]
+                return f"{fe[key]:.{dec}f} ({lo:.{dec}f} - {hi:.{dec}f})", fmt_p(pvals[key])
 
-        raw_summary_table = pd.DataFrame(table_records).fillna("N/A")
+            grp_key = next((k for k in [f"C({self.group_col})[T.1]", self.group_col] if k in fe.index), None)
+            ic_v, ic_p = fmt_term("Intercept")
+            gr_v, gr_p = ("N/A", "N/A") if d["is_single"] else fmt_term(grp_key)
+            tm_v, tm_p = ("N/A", "N/A") if d["is_single"] else fmt_term(self.time_col)
+            in_v, in_p = ("N/A", "N/A") if d["is_single"] else fmt_term(d["int_key"])
+            cr_v, cr_p = fmt_term("Creatinine", dec=3)
 
-        # -------------------------------------------------------------
-        # 2. Построение тепловой карты: Группы + Креатинин (+10 мкмоль/л)
-        # -------------------------------------------------------------
-        hm_matrix = []
-        hm_annotations = []
+            lo_m, hi_m = d["ci_mod"]
+            mod_v = f"{d['beta_mod']:.2f} ({lo_m:.2f} - {hi_m:.2f})" if not pd.isna(lo_m) else "N/A"
 
-        for m in valid_metabolites:
-            res = self.results[m]
-            fitted = res['fitted']
-            is_log = res.get('is_log', True)
-            is_single = res.get('is_single_group', False)
+            rows.append(pd.Series({
+                "Intercept": ic_v, "Intercept p-value": ic_p,
+                "MMP Modulation": gr_v, "MMP Modulation p-value": gr_p,
+                time_lbl: tm_v, f"{time_lbl} p-value": tm_p,
+                "Time * MMP Modulation": in_v, "Time * MMP Modulation p-value": in_p,
+                "Modulation Net Slope": mod_v, "Modulation Net Slope p-value": fmt_p(d["p_mod"]),
+                "Creatinine": cr_v, "Creatinine p-value": cr_p,
+                "Log-Likelihood": f"{d['fitted'].llf:.2f}",
+                "Convergence": str(getattr(d["fitted"], "converged", True))
+            }, name=m))
 
-            # Эффекты времени и взаимодействия
-            beta_time = fitted.fe_params.get(self.time_col, 0.0)
-            p_time = fitted.pvalues.get(self.time_col, np.nan)
+        return pd.DataFrame(rows)
 
-            int_terms = [k for k in fitted.fe_params.index if f"{self.time_col}:" in k or f":{self.time_col}" in k]
-            if int_terms and not is_single:
-                int_token = int_terms[0] # Извлекаем строковое имя переменной из списка
-                beta_int = fitted.fe_params[int_token]
-                p_int = fitted.pvalues[int_token]
-                beta_mod = beta_time + beta_int
+    def plot_coefficients_heatmap(self, metabolites_list=None, figsize=None, cmap="coolwarm", annot_fontsize=11):
+        """2. Renders the publication-grade heatmap of daily % shifts and renal clearance impact."""
+        from matplotlib.colors import TwoSlopeNorm
+        import seaborn as sns
+        import matplotlib.pyplot as plt
 
-                try:
-                    # Корректный динамический синтаксис формулы Wald-теста для statsmodels
-                    wald_res = fitted.wald_test(f"{self.time_col} + {int_token} = 0")
-                    p_mod = float(np.squeeze(wald_res.pvalue))
-                except Exception as e:
-                    p_mod = np.nan
+        valid = [m for m in (metabolites_list or self.results.keys()) if m in self.results]
+        if not valid:
+            return
+        stars = lambda p: "" if pd.isna(p) else (" **" if p < 0.01 else (" *" if p < 0.05 else ""))
+
+        hm_vals, hm_txt = [], []
+        for m in valid:
+            d = self._extract_model_metrics(m)
+            sc, sm, si, scr = stars(d["p_time"]), stars(d["p_mod"]), stars(d["p_int"]), stars(d["p_creat"])
+
+            if d["is_log"]:
+                vc = (np.exp(d["beta_time"]) - 1) * 100
+                vm = (np.exp(d["beta_mod"]) - 1) * 100
+                vi = (np.exp(d["beta_int"]) - 1) * 100
+                vcr = (np.exp(d["beta_creat"] * 10.0) - 1) * 100 if d["has_creat"] else np.nan
+                u, fmt = "%", ".1f"
             else:
-                beta_int = 0.0
-                p_int = np.nan
-                beta_mod = beta_time
-                p_mod = p_time
+                vc, vm, vi = d["beta_time"], d["beta_mod"], d["beta_int"]
+                vcr = d["beta_creat"] * 10.0 if d["has_creat"] else np.nan
+                u, fmt = "", ".2f"
 
-            # Эффект креатинина
-            has_creat = "Creatinine" in fitted.fe_params.index
-            beta_creat = fitted.fe_params.get("Creatinine", 0.0) if has_creat else 0.0
-            p_creat = fitted.pvalues.get("Creatinine", np.nan) if has_creat else np.nan
+            tc = "N/A" if d["is_single"] else f"{vc:+{fmt}}{u}{sc}"
+            tm = f"{vm:+{fmt}}{u}{sm}" if d["is_single"] else f"{vm:+{fmt}}{u}{sm} ({vi:+{fmt}}{u}{si})"
+            tcr = f"{vcr:+{fmt}}{u}{scr}" if d["has_creat"] else "N/A"
 
-            stars_ctrl = get_stars(p_time)
-            stars_mod = get_stars(p_mod)
-            stars_int = get_stars(p_int)
-            stars_creat = get_stars(p_creat)
+            cols = ["Daily Change (Control)", "Daily Change (Modulation)", "Creatinine (+10 µmol/L)"]
+            hm_vals.append(pd.Series([np.nan if d["is_single"] else vc, vm, vcr], index=cols, name=m))
+            hm_txt.append(pd.Series([tc, tm, tcr], index=cols, name=m))
 
-            if is_log:
-                delta_ctrl = (np.exp(beta_time) - 1) * 100
-                delta_mod = (np.exp(beta_mod) - 1) * 100
-                delta_int = (np.exp(beta_int) - 1) * 100
-                delta_creat = (np.exp(beta_creat * 10.0) - 1) * 100 if has_creat else np.nan
+        df_v, df_t = pd.DataFrame(hm_vals), pd.DataFrame(hm_txt)
+        lim = max(np.nanmax(np.abs(df_v.values)), 1.0)
+        fig, ax = plt.subplots(figsize=figsize or (12, max(5, len(valid) * 0.9 + 1.5)))
 
-                text_ctrl = f"{delta_ctrl:+.1f}%{stars_ctrl}" if not is_single else "N/A"
-                text_mod = f"{delta_mod:+.1f}%{stars_mod} ({delta_int:+.1f}%{stars_int})" if not is_single else f"{delta_mod:+.1f}%{stars_mod}"
-                text_creat = f"{delta_creat:+.1f}%{stars_creat}" if has_creat else "N/A"
-
-                val_ctrl = delta_ctrl if not is_single else np.nan
-                val_mod = delta_mod
-                val_creat = delta_creat
-            else:
-                delta_creat = beta_creat * 10.0 if has_creat else np.nan
-
-                text_ctrl = f"{beta_time:+.2f}{stars_ctrl}" if not is_single else "N/A"
-                text_mod = f"{beta_mod:+.2f}{stars_mod} ({beta_int:+.2f}{stars_int})" if not is_single else f"{beta_mod:+.2f}{stars_mod}"
-                text_creat = f"{delta_creat:+.2f}{stars_creat}" if has_creat else "N/A"
-
-                val_ctrl = beta_time if not is_single else np.nan
-                val_mod = beta_mod
-                val_creat = delta_creat
-
-            row_vals = {
-                "Daily Change (Control)": val_ctrl,
-                "Daily Change (Modulation)": val_mod,
-                "Creatinine (+10 µmol/L)": val_creat
-            }
-            row_texts = {
-                "Daily Change (Control)": text_ctrl,
-                "Daily Change (Modulation)": text_mod,
-                "Creatinine (+10 µmol/L)": text_creat
-            }
-
-            hm_matrix.append(pd.Series(row_vals, name=m))
-            hm_annotations.append(pd.Series(row_texts, name=m))
-
-        df_hm_values = pd.DataFrame(hm_matrix)
-        df_hm_annot = pd.DataFrame(hm_annotations)
-
-        # Симметричная линейная шкала (0 в центре)
-        num_vals = df_hm_values.dropna().values
-        max_abs = max(abs(np.nanmin(num_vals)), abs(np.nanmax(num_vals))) if len(num_vals) > 0 else 1.0
-        if max_abs == 0:
-            max_abs = 1.0
-        norm = TwoSlopeNorm(vcenter=0.0, vmin=-max_abs, vmax=max_abs)
-
-        if figsize is None:
-            figsize = (12, max(5, len(valid_metabolites) * 0.9 + 1.5))
-
-        fig, ax = plt.subplots(figsize=figsize)
         sns.heatmap(
-            df_hm_values,
-            annot=df_hm_annot,
-            fmt="",
-            cmap=cmap,
-            norm=norm,
+            df_v, annot=df_t, fmt="", cmap=cmap, norm=TwoSlopeNorm(0.0, -lim, lim),
             cbar_kws={"label": "Rate of Change (%) / Absolute Step", "shrink": 0.8},
-            linewidths=0.8,
-            linecolor="lightgrey",
-            annot_kws={"fontsize": annot_fontsize, "weight": "semibold"},
-            ax=ax
+            linewidths=0.8, linecolor="lightgrey", annot_kws={"fontsize": annot_fontsize, "weight": "semibold"}, ax=ax
         )
-
         ax.set_title("Longitudinal Dynamics by Treatment Cohort and Renal Clearance Impact", fontsize=14, weight="bold", pad=15)
         ax.set_ylabel("Biomarkers & Indices", fontsize=12, weight="bold")
         plt.xticks(rotation=0, fontsize=11, weight="semibold")
         plt.yticks(rotation=0, fontsize=11, weight="semibold")
-
-        plt.figtext(
-            0.5, -0.05,
-            "* p < 0.05, ** p < 0.01. Annotation: Group Rate (Interaction Added Rate) | Creatinine: shift per +10 µmol/L",
-            ha="center", fontsize=10, style="italic"
-        )
+        plt.figtext(0.5, -0.05, "* p < 0.05, ** p < 0.01. Annotation: Group Rate (Interaction Added Rate) | Creatinine: shift per +10 µmol/L", ha="center", fontsize=10, style="italic")
         plt.tight_layout()
         plt.show()
-
-        return raw_summary_table
 
 
 
