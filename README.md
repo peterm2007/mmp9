@@ -10,7 +10,7 @@ This retrospective longitudinal pilot study (35 surgical ICU patients, 98 serum 
 ## Repository Contents
 * `Data.xlsx` — De-identified longitudinal clinical, biochemical, and metabolic dataset.
 * `lmm_analyzer.py` — Custom Python module (`LMMAnalyzer`) implementing REML linear mixed-effects models, assumption checks, summary tables, heatmaps, and spaghetti plots.
-* `main_analysis.ipynb` — Main Jupyter/Colab notebook reproducing data preprocessing, subgroup stratification, statistical tables, and manuscript figures.
+* `MMP9.ipynb` — Main Jupyter/Colab notebook reproducing data preprocessing, subgroup stratification, statistical tables, and manuscript figures.
 
 ## How It Works
 1. **Install dependencies:**
@@ -18,5 +18,5 @@ This retrospective longitudinal pilot study (35 surgical ICU patients, 98 serum 
    pip install numpy pandas matplotlib seaborn scipy statsmodels openpyxl
    ```
 2. **Run the analysis:**
-   Open `main_analysis.ipynb` in Jupyter Notebook or Google Colab and run all cells sequentially. The notebook automatically fetches `lmm_analyzer.py` and `Data.xlsx` directly from this repository, fits all main and subgroup LMM specifications, runs diagnostic checks, and generates all tables and figures reported in the manuscript.
+   Open `MMP9.ipynb` in Jupyter Notebook or Google Colab and run all cells sequentially. The notebook automatically fetches `lmm_analyzer.py` and `Data.xlsx` directly from this repository, fits all main and subgroup LMM specifications, runs diagnostic checks, and generates all tables and figures reported in the manuscript.
 
